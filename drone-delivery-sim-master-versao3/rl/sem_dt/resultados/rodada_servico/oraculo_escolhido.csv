@@ -1,0 +1,5 @@
+Regime;Frota_fixa;n;SLA_pct;MMT_medio_min;MMT_P95_min;Frota_media;Fila_media;Aluguel_drone_h;Critico_SLA_pct;Criterio
+estacionario;90;10;90.21799999999999;41.797;95.48620000000001;89.87;0.6685999999999999;597.3999999999999;92.017;menor frota com SLA >= meta
+patamares;85;10;90.169;42.3963;96.87899999999999;84.89;1.1221;497.8;93.215;menor frota com SLA >= meta
+markov;95;10;90.398;41.6126;95.8269;94.85;0.30670000000000003;696.8999999999999;91.828;menor frota com SLA >= meta
+choque;90;10;90.105;42.0449;95.529;89.87;0.6454;597.3999999999999;91.543;menor frota com SLA >= meta

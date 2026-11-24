@@ -1,0 +1,21 @@
+{
+  "algo": "dqn",
+  "obs_version": "v2",
+  "obs_dim": 11,
+  "seed_treino": 42,
+  "seed_validacao": 100042,
+  "timesteps": 200000,
+  "regimes_treino": [
+    "estacionario",
+    "patamares"
+  ],
+  "regimes_validacao": [
+    "estacionario"
+  ],
+  "fleet_min": 30,
+  "fleet_max": 100,
+  "modelo": "sem_dt/modelos/dqn_sem_dt_v2_seed42.zip",
+  "ultimo_checkpoint": "sem_dt/modelos/dqn_sem_dt_v2_seed42_last.zip",
+  "duracao_treino_s": 222.2,
+  "observacao": "v4 não tem recomendação do DT na observação; v3 tem. Comparar as duas versões é a ablação."
+}

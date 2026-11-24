@@ -1,0 +1,41 @@
+{
+  "algo": "qrdqn",
+  "obs_version": "v4",
+  "obs_dim": 28,
+  "seed_treino": 43,
+  "seed_validacao": 100043,
+  "timesteps": 200000,
+  "regimes_treino": [
+    "estacionario",
+    "patamares"
+  ],
+  "regimes_validacao": [
+    "estacionario",
+    "patamares",
+    "markov",
+    "choque"
+  ],
+  "reward_profile": "servico",
+  "reward_profile_config": {
+    "name": "servico",
+    "sla_target": 0.95,
+    "mmt_limit_ms": 2400000.0,
+    "p95_limit_ms": 4800000.0,
+    "sla_mmt_ms": 4800000.0,
+    "w_sla": 4.0,
+    "w_mmt": 3.0,
+    "w_p95": 2.0,
+    "w_queue": -3.0,
+    "w_over80": -2.0,
+    "w_fleet": -0.01,
+    "w_rental": -0.5,
+    "w_change": -0.5,
+    "w_sla_short": -6.0
+  },
+  "fleet_min": 30,
+  "fleet_max": 100,
+  "modelo": "sem_dt/modelos/rodadas/servico/qrdqn/qrdqn_sem_dt_v4_seed43_reward-servico-902e1dd3.zip",
+  "ultimo_checkpoint": "sem_dt/modelos/rodadas/servico/qrdqn/qrdqn_sem_dt_v4_seed43_reward-servico-902e1dd3_last.zip",
+  "duracao_treino_s": 689.0,
+  "observacao": "v4 não tem recomendação do DT na observação; v3 tem. Comparar as duas versões é a ablação."
+}

@@ -1,0 +1,477 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazilian]{babel}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,margin=1.8cm]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+
+\setlength{\parskip}{0.35em}
+\setlength{\parindent}{1em}
+\renewcommand{\arraystretch}{1.12}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\title{\textbf{Evolução dos experimentos de aprendizado por reforço}\\
+\large Dimensionamento de frota de drones com e sem gêmeo digital}
+\author{Projeto Drone Delivery Sim}
+\date{Novembro de 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Este relatório resume a evolução metodológica e os principais resultados
+obtidos ao dimensionar frotas de drones com aprendizado por reforço (RL),
+comparando políticas apoiadas por um gêmeo digital (DT) e políticas que não o
+consultam. O desenvolvimento passou de um DQN inicial para observações mais
+ricas, avaliações multi-seed, diferentes famílias de algoritmos, uma política
+residual sobre o DT e, por fim, agentes v4 sem DT avaliados sob demanda
+variável. A evidência mais consistente é que o controle adaptativo melhora
+substancialmente a frota estática; não há, porém, demonstração de que um
+algoritmo RL supere globalmente o DT. As rodadas usam protocolos diferentes,
+portanto seus números são apresentados por fase, não como uma única
+competição.
+\end{abstract}
+
+\section{Problema e metodologia}
+
+A cada intervalo, o controlador ajusta a frota para equilibrar qualidade de
+serviço e custo. O simulador representa chegadas de pedidos, fila, missões,
+recarga e aluguel de drones. Uma missão percorre seis estágios com duração
+média total próxima de 41,5 minutos. Os resultados descritos aqui são de
+simulação, não de operação com drones reais.
+
+Neste relatório, \textbf{SLA} é a porcentagem de entregas dentro do limite de
+80 minutos; \textbf{MMT} é o tempo médio total da missão, incluindo espera; e
+\textbf{P95} é o percentil 95 desse tempo, que evidencia a cauda de atrasos.
+
+\subsection{Do gêmeo digital ao agente}
+
+O DT resolve uma rede de Petri estocástica (SPN) em regime estacionário e usa
+busca binária para escolher uma frota. Em paralelo, o ambiente Python/Gymnasium
+permite ao agente experimentar decisões e aprender pela recompensa observada.
+O agente não recebe exemplos rotulados pelo DT, a menos que isso seja
+explicitamente parte do experimento (como na imitação offline do Decision
+Transformer).
+
+Na formulação padrão, o estado resume fila, demanda observada, frota e estados
+dos drones, além de métricas recentes de missão e SLA. A ação altera o alvo da
+frota em $-5,-3,-1,0,+1$ ou $+3,+5$ drones, respeitando os limites configurados.
+O agente recebe recompensa após o simulador avançar e usa essas transições
+para melhorar a política. O perfil mais recente, \code{servico}, atribui mais
+peso ao SLA, MMT e P95, sem retirar penalidades para fila, frota, aluguel e
+mudanças abruptas.
+
+\section{Duas rotas de aprendizado: com e sem DT}
+
+O nome ``treinamento com DT'' pode descrever métodos diferentes. É importante
+separar o DT usado apenas como baseline, a imitação offline de suas decisões e
+o agente residual que corrige a recomendação. Nenhum desses métodos é igual ao
+treinamento independente descrito em B.
+
+\subsection{A. Abordagens apoiadas pelo DT}
+
+O próprio DT não é treinado por RL: a SPN e a busca binária calculam a
+recomendação de frota, que pode ser usada como baseline. O Decision Transformer
+usa essa decisão como exemplo; o residual usa a decisão como ponto de partida.
+
+\small
+\begin{tabularx}{\textwidth}{@{}p{3.1cm}p{5.7cm}Y@{}}
+\toprule
+Abordagem & O que o agente/sistema recebe & Como se obtém a decisão\\
+\midrule
+Decision Transformer (imitação) &
+Trajetórias de estado, ação e retorno geradas pelo DT &
+Treina offline para prever ações parecidas com as do demonstrador; não melhora
+por tentativa e erro no ambiente durante esse treinamento.\\
+DQN residual (híbrido) &
+Estado com recomendação do DT e ação de correção
+$\{-4,-2,0,+2,+4\}$ &
+Interage com o simulador e aprende por recompensa a ajustar a recomendação.
+Continua dependente do DT.\\
+\bottomrule
+\end{tabularx}
+\normalsize
+
+\subsection{B. Treinamento independente do DT}
+
+No modo v4, DQN e QR-DQN recebem 28 variáveis operacionais; não veem a
+recomendação nem o desvio em relação ao DT, não usam demonstrações do professor
+e o ambiente não instancia o DT. O simulador continua presente: ele é o
+ambiente de interação e fornece a consequência das ações, não a resposta
+recomendada por um oráculo.
+
+\subsubsection{Ciclo de aprendizado, passo a passo}
+
+\begin{enumerate}
+  \item \textbf{Início do episódio:} o ambiente seleciona um regime de demanda.
+  No treino desta rodada, os episódios alternam de forma balanceada entre
+  \code{estacionario} e \code{patamares}.
+  \item \textbf{Observação:} a política recebe o estado v4, com fila, demanda
+  observada, frota, disponibilidade dos drones e medidas recentes de serviço.
+  As duas entradas que consultariam o DT foram removidas.
+  \item \textbf{Ação:} o agente escolhe aumentar ou reduzir o alvo de frota em
+  1, 3 ou 5 drones, ou mantê-lo. O limite do experimento é de 30 a 100 drones.
+  \item \textbf{Transição e recompensa:} o simulador avança cinco minutos,
+  processa chegadas, missões e alterações na frota; então calcula uma
+  recompensa que combina SLA, MMT, P95, fila, frota, aluguel e estabilidade
+  das mudanças.
+  \item \textbf{Atualização:} DQN guarda transições
+  $(s,a,r,s')$ em um buffer e aprende em
+  lotes. Começa com exploração aleatória alta ($\varepsilon=1$) e a reduz até
+  0,05 nos primeiros 35\% do treino. Após 10 mil passos, atualiza a rede a cada
+  quatro passos; a rede-alvo é sincronizada a cada 2 mil. QR-DQN segue o mesmo
+  protocolo, mas estima 50 quantis da distribuição de retornos em vez de
+  somente um valor esperado.
+  \item \textbf{Seleção e teste:} a cada 10 mil passos há validação nos quatro
+  regimes. O checkpoint selecionado maximiza a recompensa média de validação.
+  Só depois os modelos são avaliados nas seeds de teste reservadas.
+\end{enumerate}
+
+Na rodada \code{servico}, cada modelo executa 200 mil passos de interação.
+Cada episódio representa 20 horas simuladas, com 240 decisões de cinco minutos.
+DQN e QR-DQN usam rede neural MLP com duas camadas de 128 unidades, taxa de
+aprendizado $3\times10^{-4}$, buffer de 100 mil transições, lotes de 128,
+início das atualizações após 10 mil passos e fator de desconto $\gamma=0{,}995$.
+O QR-DQN usa 50 quantis. O perfil define alvo de SLA de 95\% para missões em
+até 80 minutos, mas esse alvo orienta a recompensa e não garante que o agente
+vá atingi-lo.
+
+\subsection{Separação de seeds}
+
+Uma \textbf{seed} (semente aleatória) inicializa fluxos pseudoaleatórios para
+que um experimento possa ser repetido. Seeds diferentes criam repetições
+independentes; elas não são épocas nem uma medida de qualidade.
+
+\begin{itemize}
+  \item \textbf{Seeds de treino 42--46:} inicializam cinco modelos separados
+  de cada algoritmo. A dispersão entre esses modelos mede a sensibilidade à
+  inicialização e à aleatoriedade do treino.
+  \item \textbf{Seeds de validação 100042--100046:} reservadas para comparar
+  checkpoints durante o treino. Não são usadas como teste final.
+  \item \textbf{Seeds de teste 1--10:} cenários de demanda não usados para
+  escolher o checkpoint. As mesmas são usadas por todas as políticas para
+  permitir comparação justa; cada uma é executada em quatro regimes.
+  \item \textbf{Seed do baseline DT:} o DT não é treinado e, portanto, não tem
+  seed de treinamento. Ele é executado nos mesmos cenários de teste.
+\end{itemize}
+
+\subsection{Como os experimentos foram ficando mais rigorosos}
+
+\begin{enumerate}
+  \item \textbf{Baseline inicial.} DQN e DT foram comparados com uma frota
+  estática. As primeiras versões tinham estado menor e recompensa menos
+  informativa.
+  \item \textbf{Estado e recompensa v2.} O estado passou a ter 11 dimensões e
+  a recompensa tornou-se gradual. Foram comparados DQN e PPO.
+  \item \textbf{Reprodutibilidade.} A avaliação evoluiu para cinco treinos
+  independentes (seeds 42--46) e 30 cenários de teste comuns; foram incluídos
+  QR-DQN e MARL cooperativo. DT e frota estática são baselines, não modelos
+  treinados.
+  \item \textbf{Imitação e correção residual.} O Decision Transformer foi
+  treinado offline para imitar demonstrações do DT. O DQN residual, por sua
+  vez, aprendeu correções discretas à recomendação do DT: é uma abordagem
+  híbrida e não deve ser chamada de ``sem DT''.
+  \item \textbf{Generalização sem DT.} A versão v4 retirou da observação as
+  duas dimensões que continham a recomendação do DT e a diferença para a frota
+  recomendada. No modo v4, o DT também não é instanciado. O treino passou a
+  alternar regimes de demanda, e a validação incluiu regimes não vistos no
+  treino.
+  \item \textbf{Foco em serviço.} A rodada mais recente comparou DQN e QR-DQN
+  v4, com recompensa \code{servico}, cinco seeds de treino por algoritmo e
+  avaliação comum em quatro regimes.
+\end{enumerate}
+
+\subsection{Generalização e escolha do checkpoint sem DT}
+
+O treino alterna entre \code{estacionario} e \code{patamares}; a validação
+abrange também \code{markov} e \code{choque}, que não são vistos durante o
+treino. O checkpoint é escolhido pela recompensa média de validação, não pelo
+maior SLA. O teste usa as seeds 1--10 nos quatro regimes, iguais para todas as
+políticas. O perfil \code{servico} usa alvo de SLA de 95\% até 80 minutos, uma
+referência de MMT de 40 minutos e limite de P95 de 80 minutos: são objetivos da
+recompensa, não garantias de desempenho.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.82\textwidth]{figuras/notebook_curva_treino_dqn.png}
+  \caption{Histórico de recompensa de um treino DQN incluído no notebook. É
+  um exemplo de execução, não uma média dos cinco novos treinos; recompensa
+  acumulada não equivale diretamente a SLA ou custo.}
+  \label{fig:treino-dqn}
+\end{figure}
+
+\section{Resultados ao longo do desenvolvimento}
+
+\subsection{Primeiras comparações: resultados exploratórios}
+
+As primeiras rodadas ajudaram a identificar o problema e motivaram a
+recompensa gradual e o estado v2. Tinham menos repetições, portanto servem
+como marcos do desenvolvimento, não como comparação estatística final.
+
+\begin{table}[htbp]
+\centering
+\caption{Resultados exploratórios iniciais. MMT menor e SLA maior são melhores.}
+\small
+\begin{tabularx}{\textwidth}{@{}YrrrY@{}}
+\toprule
+Política/fase & MMT (min) & SLA (\%) & Frota & Interpretação\\
+\midrule
+DQN/RL inicial & 55,2 & 81,5 & 62,2 & Serviço inferior ao DT; ponto de partida.\\
+DT inicial & 42,1 & 89,7 & 68,0 & Referência adaptativa.\\
+Frota fixa de 60 & 65,7 & 67,7 & 60,0 & Não acompanha os picos de demanda.\\
+DQN v2 exploratório & 42,29 & 89,91 & 66,42 & Aproxima-se do DT.\\
+PPO v2 exploratório & 42,79 & 89,27 & 66,68 & Resultado semelhante ao DQN v2.\\
+DT v2 exploratório & 42,10 & 89,72 & 67,95 & Baseline da mesma avaliação.\\
+\bottomrule
+\end{tabularx}
+\normalsize
+\end{table}
+
+\subsection{Benchmark multi-seed de 23/10/2026}
+
+Nesta fase, cada algoritmo online teve cinco modelos independentes, avaliados
+nos mesmos 30 cenários de teste. A tabela mostra média $\pm$ desvio padrão
+entre modelos treinados; o DT e o estático são baselines e, portanto, não têm
+desvio entre seeds de treino.
+
+\begin{table}[htbp]
+\centering
+\caption{Comparação multi-algoritmo no ambiente emulado.}
+\scriptsize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrr}
+\toprule
+Política & MMT (min) & P95 (min) & SLA (\%) & Frota & Fila & Aluguel (drone-h)\\
+\midrule
+DQN & $42,775\pm0,816$ & $97,019\pm1,138$ & $89,882\pm0,448$ & $66,734\pm0,626$ & $1,785\pm0,915$ & $134,682\pm12,522$\\
+PPO & $42,660\pm0,343$ & $96,460\pm0,700$ & $89,921\pm0,216$ & $67,185\pm0,780$ & $1,577\pm0,368$ & $143,699\pm15,613$\\
+QR-DQN & $42,915\pm0,510$ & $97,556\pm1,035$ & $89,833\pm0,305$ & $66,440\pm0,486$ & $1,895\pm0,428$ & $128,791\pm9,733$\\
+MARL & $42,140\pm0,315$ & $96,294\pm0,517$ & $90,203\pm0,178$ & $67,115\pm0,281$ & $1,061\pm0,383$ & $142,289\pm5,629$\\
+Decision Transformer & $41,774\pm0,146$ & $96,496\pm0,528$ & $90,180\pm0,122$ & $68,011\pm0,140$ & $0,330\pm0,012$ & $160,214\pm2,788$\\
+Busca binária DT & 41,840 & 96,626 & 90,127 & 68,073 & 0,320 & 161,453\\
+Estático 60 & 65,146 & 132,468 & 67,930 & 60,000 & 27,476 & 0,000\\
+\bottomrule
+\end{tabular}%
+}
+\normalsize
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figuras/notebook_comparacao_5_metricas.png}
+  \caption{Comparação histórica no ambiente emulado. As barras de erro são
+  o desvio padrão entre os cinco modelos treinados; baselines não treinados
+  aparecem sem barra.}
+  \label{fig:historico}
+\end{figure}
+
+Nesta rodada, o MARL teve o maior SLA pontual entre os métodos online; QR-DQN
+teve menor frota e aluguel entre os agentes online. O DQN reduziu aluguel em
+relação ao DT (134,68 contra 161,45 drone-h), mas teve MMT e fila maiores.
+São compromissos entre métricas, não um vencedor universal. Os números
+exploratórios v2 acima vêm de outro protocolo e não devem ser combinados com
+esta tabela.
+
+\subsection{Resultados dos métodos apoiados no DT}
+
+\begin{itemize}
+  \item \textbf{Decision Transformer:} treinado offline com trajetórias geradas
+  pelo DT, incluindo 15\% de exploração. A diferença pareada contra o
+  demonstrador foi pequena e os intervalos de confiança incluíram zero:
+  resultado compatível com imitação, não com superação do DT.
+  \item \textbf{DQN residual sobre DT (2026-10-30):} duas seeds de treino,
+  300 mil passos por treino e 30 cenários de teste. O agente aprende a aplicar
+  correções à recomendação, portanto depende do DT e não é um método
+  independente.
+  \item \textbf{Preditor de picos + QR-DQN:} estudo exploratório que aplicou
+  um sinal EWMA externo ao agente já treinado; não foi um novo treino conjunto.
+  Em cinco seeds de avaliação, obteve SLA 89,67\%, MMT 43,42 min e frota média
+  66,0. A coincidência com períodos previstos não demonstra que o agente tenha
+  aprendido a usar o sinal.
+\end{itemize}
+
+\small
+\begin{center}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Método & MMT (min) & P95 (min) & SLA (\%) & Fila & Frota & Aluguel (drone-h)\\
+\midrule
+DT, alvo exato & 41,488 & 96,047 & 90,554 & 0,148 & 70,200 & 204,007\\
+Residual, recompensa original & 41,415 & 95,603 & 90,495 & 0,142 & 69,928 & 198,565\\
+Residual, perfil serviço & 41,373 & 95,298 & 90,638 & 0,204 & 69,779 & 195,592\\
+Residual, perfil equilibrado & 41,513 & 95,583 & 90,449 & 0,245 & 69,509 & 190,197\\
+Residual, perfil custo & 41,429 & 95,529 & 90,557 & 0,184 & 69,611 & 192,220\\
+\bottomrule
+\end{tabular}
+\end{center}
+\normalsize
+
+Os resultados são médias de dois checkpoints por 30 cenários. Os perfis
+reduzem frota e aluguel, mas os intervalos não indicam melhora robusta em
+MMT, SLA e P95; alguns perfis também elevam a fila. Em uma análise específica
+do perfil serviço, checkpoint seed 42, o P95 caiu 1,62 min, a frota caiu 0,73
+drone e o aluguel caiu 14,66 drone-h, enquanto a fila subiu. Esse recorte é
+promissor, mas tem apenas um checkpoint e não prova superioridade geral.
+
+\subsection{Agentes independentes do DT}
+
+A primeira avaliação v4 sem DT usou DQN e duas seeds de treino. A tabela
+histórica também registra a ablação v2/v3/v4: v2 tem o estado original de 11
+dimensões; v3 tem 30 dimensões, incluindo recomendação do DT e diferença para
+a frota atual; v4 tem 28 dimensões, sem essas duas informações. As médias são
+de quatro regimes e dez seeds de teste:
+
+\small
+\begin{center}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Política & SLA (\%) & MMT (min) & P95 (min) & Frota & Aluguel (drone-h)\\
+\midrule
+Busca binária DT & 90,3 & 41,63 & 96,17 & 72,6 & 251,9\\
+DT@50 min (meta alternativa) & 80,0 & 54,13 & 115,16 & 65,0 & 100,9\\
+DT informado@50 min (AD real) & 89,1 & 44,08 & 99,34 & 68,5 & 170,3\\
+DQN v2, estado original & 89,6 & 43,07 & 97,44 & 69,8 & 195,1\\
+DQN v3, com observação do DT & 89,7 & 43,27 & 97,14 & 68,8 & 175,7\\
+DQN v4, sem DT, seed 42 & 89,9 & 42,60 & 96,60 & 69,6 & 191,2\\
+DQN v4, sem DT, seed 43 & 90,3 & 42,07 & 95,89 & 69,8 & 196,6\\
+\bottomrule
+\end{tabular}
+\end{center}
+\normalsize
+
+O baseline \code{DT@50} usa uma meta de MMT de 50 minutos; \code{DT informado}
+recebe o AD verdadeiro do regime e funciona como referência-oráculo, não como
+política aprendida ou previsão implantável.
+
+Na rodada \code{servico}, a média abaixo agrega os cinco modelos treinados de
+cada família. Cada modelo foi avaliado em 40 combinações
+(quatro regimes $\times$ dez seeds); não se trata de 40 seeds de treino.
+
+\small
+\begin{center}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Política & SLA (\%) & MMT (min) & P95 (min) & Fila & Frota & Aluguel (drone-h)\\
+\midrule
+DT & 90,35 & 41,63 & 96,17 & 0,20 & 72,59 & 251,88\\
+DQN v4, 5 seeds & 90,41 & 41,62 & 95,43 & 0,30 & 74,67 & 293,46\\
+QR-DQN v4, 5 seeds & 90,33 & 41,73 & 95,73 & 0,43 & 74,06 & 281,21\\
+\bottomrule
+\end{tabular}
+\end{center}
+\normalsize
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figuras/sem_dt_v4_comparacao.png}
+  \caption{Rodada v4 sem DT: DQN e QR-DQN agregados por cinco seeds de treino.
+  Os pontos mostram as médias dos modelos e as barras, o desvio padrão entre
+  esses modelos; a linha tracejada é a referência DT. A referência DT não tem
+  variabilidade entre treinos, pois não é um agente treinado.}
+  \label{fig:sem-dt}
+\end{figure}
+
+O SLA e o P95 ficaram próximos do DT, mas os dois agentes usaram, em média,
+mais frota e aluguel nesta rodada. As médias não apontam vencedor claro entre
+DQN e QR-DQN; a interpretação deve considerar os intervalos pareados do
+relatório, além das variações entre seeds.
+
+\section{O que foi melhorado e o que se conclui}
+
+O progresso metodológico veio de tornar a recompensa mais informativa,
+enriquecer o estado, retirar explicitamente a informação do DT na v4, variar a
+demanda, separar treino/validação/teste e repetir o treinamento com múltiplas
+seeds. Também foram testadas alternativas: PPO, QR-DQN, MARL, imitação offline,
+controle residual e predição de picos. Isso tornou as comparações mais úteis,
+mas não eliminou os compromissos entre SLA, tempo de cauda, fila e custo.
+
+Um achado importante para interpretar o baseline é que a missão dura em média
+cerca de 41,5 min. Portanto, uma meta de MMT de 40 min é fisicamente inviável
+no modelo; a busca binária do DT acaba saturando o limite superior da frota
+antes da regra operacional de devolução de ociosos. Metas alternativas ativam
+outro comportamento do DT e mudam os resultados, por isso o alvo deve sempre
+ser declarado.
+
+\textbf{Conclusão didática:} o resultado forte e recorrente é a vantagem do
+dimensionamento adaptativo sobre manter 60 drones fixos. Os experimentos não
+demonstram que RL supere globalmente o DT. O RL permite controlar o objetivo e
+funcionar sem consultar o DT, mas a escolha da política depende do preço
+atribuído a SLA, fila, frota e aluguel. O próximo passo mais informativo é
+comparar esses compromissos com metas explícitas e validar o melhor candidato
+no simulador Java, mantendo seeds comuns.
+
+\section*{Glossário rápido}
+\begin{description}
+  \item[DT / gêmeo digital] Modelo analítico de capacidade. Neste projeto, a
+  SPN e a busca binária calculam uma recomendação de frota.
+  \item[SPN] Rede de Petri estocástica: representação de estados e eventos
+  aleatórios usada pelo DT.
+  \item[AD] Tempo médio entre chegadas de pedidos. AD menor significa demanda
+  mais intensa. \code{DT@50} indica que o baseline usa uma meta de MMT de 50 min.
+  \item[RL] Aprendizado por reforço: o agente escolhe ações e aprende com a
+  recompensa que recebe ao interagir com o ambiente.
+  \item[Online/offline] Online aprende interagindo com o simulador; offline
+  aprende a partir de dados já coletados, como as demonstrações do DT.
+  \item[DQN] Q-learning com rede neural; estima o retorno esperado de cada ação.
+  \item[QR-DQN] Variante que estima quantis da distribuição de retorno. Isso,
+  por si só, não otimiza automaticamente P95 ou CVaR.
+  \item[Decision Transformer] Modelo offline que aprende a imitar sequências
+  de ações demonstradas; aqui, o demonstrador é o DT.
+  \item[Política residual] Agente que corrige a decisão de uma política-base.
+  Neste caso, usa a recomendação DT e, portanto, não opera sem DT.
+  \item[Seed] Semente dos geradores pseudoaleatórios. Seed de treino cria uma
+  inicialização independente; seed de validação seleciona checkpoints; seed
+  de teste identifica um cenário repetível. Uma seed não é um modelo nem um
+  episódio.
+  \item[Passo e episódio] Um passo é uma decisão do agente. Um episódio reúne
+  uma simulação completa de 20 horas; neste experimento, são 240 decisões.
+  \item[Estado, ação e recompensa] Estado é o resumo da operação observado pelo
+  agente; ação é o ajuste de frota; recompensa é o sinal numérico que resume
+  serviço e custos após a decisão.
+  \item[v2, v3 e v4] Versões da observação: v2 tem 11 variáveis; v3 tem 30 e
+  inclui recomendação/gap do DT; v4 tem 28 e remove essas duas entradas.
+  \item[SLA, MMT e P95] SLA é a porcentagem de entregas em até 80 min; MMT é o
+  tempo médio incluindo fila; P95 é o percentil 95 do tempo de missão.
+  \item[Checkpoint] Cópia dos parâmetros do modelo em um ponto do treino. A
+  validação escolhe qual checkpoint será levado ao teste.
+  \item[Validação e teste] Validação escolhe o checkpoint durante o treino;
+  teste mede o resultado final em cenários reservados e não deve orientar essa
+  escolha.
+  \item[Baseline] Política de referência para comparação, como DT ou frota
+  estática; não é necessariamente um modelo treinado.
+  \item[DP e IC 95\%] Desvio padrão resume dispersão; intervalo de confiança
+  de 95\% expressa incerteza estimada pelo método estatístico usado. Não são a
+  mesma medida.
+  \item[Drone-hora] Uma unidade de aluguel: um drone alugado por uma hora.
+\end{description}
+
+\section*{Fontes dos resultados}
+\small
+\begin{itemize}
+  \item Histórico e comparação multi-algoritmo:
+  \url{drone-delivery-sim-master-versao3/rl/HISTORICO_DESENVOLVIMENTO_RL.md} e
+  \url{drone-delivery-sim-master-versao3/rl/ANALISE_RESULTADOS_COMPARACAO_20261023_122550.md}.
+  \item Rodada residual:
+  \url{drone-delivery-sim-master-versao3/rl/rl_resultados/experimentos/residual_dt_20261030/}.
+  \item Primeira rodada sem DT:
+  \url{drone-delivery-sim-master-versao3/rl/sem_dt/resultados/RELATORIO.md}.
+  \item DQN e QR-DQN v4 com recompensa \code{servico}:
+  \url{drone-delivery-sim-master-versao3/rl/sem_dt/resultados/rodada_servico/RELATORIO.md}.
+  \item Configuração de treino e implementação:
+  \url{drone-delivery-sim-master-versao3/rl/sem_dt/treinar.py} e
+  \url{drone-delivery-sim-master-versao3/rl/sem_dt/ambiente.py}.
+\end{itemize}
+\normalsize
+
+\end{document}

@@ -1,0 +1,638 @@
+\documentclass[11pt,a4paper]{article}
+
+% ------------------------------------------------------------------
+% Pacotes básicos (compatíveis com Overleaf / pdfLaTeX)
+% ------------------------------------------------------------------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazilian]{babel}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{0.35em}
+\setlength{\parindent}{1.2em}
+
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{\textbf{Dimensionamento adaptativo de frota de drones por simulação a eventos discretos, gêmeo digital estocástico e aprendizado por reforço}\\[0.4em]
+\large Metodologia, fundamentação científica e avaliação experimental}
+\author{Projeto \emph{Drone Delivery Sim} --- Versão 3}
+\date{Novembro de 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+\noindent
+Este trabalho descreve a metodologia e os resultados de um sistema de dimensionamento dinâmico de frota para entregas por drones. O problema é modelado por um simulador a eventos discretos, no qual pedidos chegam segundo um processo exponencial com taxa variável, cada missão percorre seis estágios estocásticos e os drones passam por estados de disponibilidade, missão, recarga, aluguel e devolução. Sobre esse simulador constrói-se um gêmeo digital: um modelo de rede de Petri estocástica resolvido em regime estacionário alimenta uma busca binária que escolhe a menor frota capaz de respeitar uma meta de tempo médio de missão. Em paralelo, um ambiente Gymnasium replica o simulador evento a evento e é validado contra os registros do simulador Java. Esse ambiente é usado para treinar políticas de aprendizado por reforço (DQN, PPO, QR-DQN, MARL cooperativo e Decision Transformer), comparadas em 30 cenários de teste comuns contra a busca binária do gêmeo digital e uma frota estática de 60 drones. Os resultados mostram que o dimensionamento adaptativo eleva a taxa de entregas dentro do SLA de 80 min de 67,93\% para cerca de 90,1--90,2\% e reduz o tempo médio de missão de 65,15 min para 41,8--42,9 min, ao custo de 6,4--8,1 drones adicionais em média. Nenhuma política aprendida supera o gêmeo digital de forma estatisticamente robusta: o DQN economiza 1,34 drone e 26,77 drone-h de aluguel por cenário, mas apresenta tempo médio de missão 0,94 min maior e fila 1,46 pedido maior. Uma política residual, que corrige a recomendação do gêmeo digital, reduz significativamente frota e aluguel, porém piora levemente a fila e não melhora SLA, MMT ou P95. Um preditor estatístico de picos, com EWMA e tendência, alcança precisão de 62,5\% e recall de 32,6\% para picos de demanda com um passo de antecedência. Conclui-se que o valor principal está no dimensionamento adaptativo em relação à frota fixa, e não na superioridade isolada de um algoritmo de aprendizado; o trabalho delimita as condições experimentais e as limitações que sustentam essa leitura.
+\vspace{0.5em}
+
+\noindent\textbf{Palavras-chave:} simulação a eventos discretos; redes de Petri estocásticas; gêmeo digital; aprendizado por reforço; dimensionamento de frota; drones.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ==================================================================
+\section{Introdução}
+% ==================================================================
+
+Sistemas de entrega por drones precisam decidir, a cada intervalo de operação, quantos veículos manter disponíveis. Frota pequena reduz custo, mas produz filas e viola acordos de nível de serviço (SLA); frota grande reduz latência, mas aumenta custo de posse, aluguel, energia e ociosidade. A decisão é difícil porque a demanda varia ao longo do dia, as missões têm duração aleatória e os drones transitam entre estados operacionais com tempos próprios (recarga, deslocamento de aluguel e devolução).
+
+Este documento descreve o projeto \emph{Drone Delivery Sim} (versão 3), que ataca esse problema combinando três camadas:
+
+\begin{enumerate}
+  \item um \textbf{simulador a eventos discretos} em Java, que representa pedidos, drones, fila, missões, recarga, aluguel e devolução;
+  \item um \textbf{gêmeo digital} baseado em uma rede de Petri estocástica (SPN) resolvida em regime estacionário, acoplado a uma busca binária sobre o tamanho da frota;
+  \item um \textbf{ambiente de aprendizado por reforço} em Python/Gymnasium que replica o simulador e permite treinar políticas de decisão.
+\end{enumerate}
+
+O objetivo científico não é apenas ``aplicar aprendizado por reforço'', mas comparar, sob o mesmo protocolo, políticas aprendidas e um controlador analítico forte. O documento explicita o modelo, o desenho experimental, as métricas, os resultados obtidos e, sobretudo, o que os dados permitem e não permitem concluir.
+
+As contribuições são: (i) a descrição reprodutível do modelo de simulação e do gêmeo digital; (ii) a formulação do problema de frota como processo de decisão de Markov (MDP) com estado causal de 11 e 30 dimensões; (iii) um protocolo multi-seed com 5 treinos independentes e 30 cenários de teste comuns; (iv) uma comparação controlada de cinco famílias de algoritmos; (v) uma análise estatística pareada; (vi) um estudo exploratório de política residual sobre o gêmeo digital; e (vii) um preditor estatístico de picos de demanda, avaliado como sinal operacional.
+
+% ==================================================================
+\section{Fundamentação científica}
+% ==================================================================
+
+\subsection{Simulação a eventos discretos}
+
+O simulador segue o paradigma de simulação a eventos discretos \cite{law2000}: o tempo avança de evento em evento, mantendo uma fila de eventos futuros ordenada por instante de ocorrência. Cada evento altera o estado do sistema e pode agendar novos eventos. No projeto, os eventos incluem chegada de pedido, início e término de cada estágio de missão, fim de recarga, chegada de drone alugado e conclusão de devolução.
+
+A chegada de pedidos é modelada por um processo de Poisson não homogêneo. O intervalo entre chegadas é exponencial com média $AD(t)$:
+\begin{equation}
+  \Delta t \sim \mathrm{Exp}\bigl(AD(t)\bigr), \qquad
+  AD(t) =
+  \begin{cases}
+    AD_{\min} + (AD_{\max}-AD_{\min})\dfrac{t}{T_{\mathrm{up}}}, & 0 \le t < T_{\mathrm{up}},\\[6pt]
+    AD_{\max}, & T_{\mathrm{up}} \le t < T_{\mathrm{up}}+T_{\mathrm{high}},\\[4pt]
+    AD_{\max} - (AD_{\max}-AD_{\min})\dfrac{t-T_{\mathrm{up}}-T_{\mathrm{high}}}{T_{\mathrm{down}}}, & T_{\mathrm{up}}+T_{\mathrm{high}} \le t < T_{\mathrm{up}}+T_{\mathrm{high}}+T_{\mathrm{down}},\\[6pt]
+    AD_{\min}, & \text{caso contrário}.
+  \end{cases}
+  \label{eq:ad}
+\end{equation}
+Como $AD$ é o intervalo médio entre chegadas, valores menores correspondem a maior demanda. No experimento, $AD_{\min}=30\,000$ ms, $AD_{\max}=120\,000$ ms, $T_{\mathrm{up}}=T_{\mathrm{down}}=T_{\mathrm{low}}=9\,000\,000$ ms ($2{,}5$ h) e $T_{\mathrm{high}}=0$, resultando em um ciclo de $7{,}5$ h. A simulação cobre $72\,000\,000$ ms (20 h).
+
+Cada missão tem seis estágios exponenciais independentes, com durações médias de 30 s, 20 min, 30 s, 30 s, 20 min e 30 s, totalizando $2\,490\,000$ ms ($41{,}5$ min). O tempo de missão observado é
+\begin{equation}
+  T_{\text{missão}} = T_{\mathrm{fila}} + \sum_{k=1}^{6} X_k,
+  \qquad X_k \sim \mathrm{Exp}(\mu_k),
+  \label{eq:mmt}
+\end{equation}
+em que $T_{\mathrm{fila}}$ é o tempo entre a chegada do pedido e o início do atendimento. A recarga e o deslocamento de aluguel/devolução duram 15 s cada.
+
+\subsection{Teoria de filas e a aproximação Erlang-C}
+
+Para o baseline analítico em Python, o sistema é aproximado por uma fila $M/M/c$ com $c$ servidores, taxa de chegada $\lambda = 1/AD$ e taxa de serviço $\mu$ derivada do tempo médio de missão. A probabilidade de espera é dada por Erlang-C \cite{gross1998}:
+\begin{equation}
+  C(c,a) = \frac{\dfrac{a^c}{c!}\dfrac{1}{1-\rho}}{\displaystyle\sum_{k=0}^{c-1}\frac{a^k}{k!} + \dfrac{a^c}{c!}\dfrac{1}{1-\rho}},
+  \qquad a = \frac{\lambda}{\mu}, \quad \rho = \frac{a}{c},
+  \label{eq:erlangc}
+\end{equation}
+e o tempo médio de espera na fila é
+\begin{equation}
+  W_q = \frac{C(c,a)}{c\mu - \lambda}, \qquad W = W_q + \frac{1}{\mu}.
+  \label{eq:wq}
+\end{equation}
+A aproximação é usada no baseline de busca binária do ambiente Python; o simulador Java usa um modelo mais detalhado, descrito a seguir.
+
+\subsection{Rede de Petri estocástica e gêmeo digital}
+
+O controlador do simulador Java resolve, a cada 5 min, uma rede de Petri estocástica (SPN) em regime estacionário por meio da biblioteca MercuryCall. A rede possui 40 lugares e 27 transições, sendo 25 exponenciais e 2 imediatas, e representa lugares de pouso/decolagem, voo, recarga, empréstimo, devolução e depósito de pedidos. Em uma SPN, o tempo de disparo de cada transição exponencial é uma variável aleatória com distribuição exponencial, e o processo de marcações é uma cadeia de Markov em tempo contínuo \cite{marsan1995}. A solução estacionária fornece, entre outras métricas, o tempo médio de missão (MMT) para uma dada população de drones.
+
+O gêmeo digital usa essa solução como oráculo de capacidade. Seja $\mathrm{MMT}(n)$ o tempo médio de missão previsto pela SPN com $n$ drones. A busca binária procura a menor frota que satisfaça a meta:
+\begin{equation}
+  n^\star = \min\bigl\{ n \in [n_{\min}, n_{\max}] : \mathrm{MMT}(n) \le \mathrm{MMT}_{\mathrm{alvo}} \bigr\},
+  \label{eq:busca}
+\end{equation}
+com $\mathrm{MMT}_{\mathrm{alvo}} = 2\,400\,000$ ms (40 min), abaixo do SLA de 80 min para preservar margem. Quando a fila está vazia, drones alugados ociosos acima de uma reserva de 2 são devolvidos. A recomendação $n^\star$ é então convertida em pedidos de aluguel ou devolução, com trânsito de 15 s.
+
+Esse laço ``modelo estacionário + decisão + realimentação'' é o que caracteriza o gêmeo digital: o modelo não substitui o simulador, mas fornece uma estimativa rápida e interpretável do efeito de diferentes tamanhos de frota.
+
+\subsection{Processo de decisão de Markov e aprendizado por reforço}
+
+O problema de decidir a frota a cada intervalo é formulado como um processo de decisão de Markov (MDP) \cite{puterman1994}:
+\begin{equation}
+  \mathcal{M} = (\mathcal{S}, \mathcal{A}, P, R, \gamma),
+  \label{eq:mdp}
+\end{equation}
+em que $\mathcal{S}$ é o espaço de estados observáveis, $\mathcal{A}$ o conjunto de ações de ajuste da frota, $P$ a dinâmica de transição induzida pelo simulador, $R$ a recompensa e $\gamma \in [0,1)$ o fator de desconto.
+
+O aprendizado por reforço busca uma política $\pi: \mathcal{S} \to \mathcal{A}$ que maximize o retorno esperado \cite{sutton2018}:
+\begin{equation}
+  J(\pi) = \mathbb{E}_{\pi}\left[\sum_{t=0}^{T} \gamma^t R(s_t,a_t)\right].
+  \label{eq:retorno}
+\end{equation}
+Para ações discretas, o DQN aproxima a função de valor-ação $Q(s,a)$ por uma rede neural e minimiza o erro de temporal difference \cite{mnih2015}:
+\begin{equation}
+  L(\theta) = \mathbb{E}\left[\left(r_t + \gamma \max_{a'} Q(s_{t+1},a';\theta^-) - Q(s_t,a_t;\theta)\right)^2\right],
+  \label{eq:dqn}
+\end{equation}
+com uma rede-alvo de parâmetros $\theta^-$ atualizada periodicamente.
+
+O QR-DQN estima a distribuição do retorno por regressão quantílica \cite{dabney2018}. Para $N$ quantis com probabilidades $\tau_i = (i+0{,}5)/N$, a perda é
+\begin{equation}
+  \mathcal{L}_{\mathrm{QR}} = \frac{1}{N}\sum_{i=1}^{N}\mathbb{E}\left[\rho_{\tau_i}\bigl(\delta_{ij}\bigr)\right],
+  \qquad
+  \rho_\tau(u) = u\bigl(\tau - \mathbf{1}[u<0]\bigr),
+  \label{eq:qrdqn}
+\end{equation}
+em que $\delta_{ij} = r + \gamma z_j(s',a') - z_i(s,a)$ e $z_i$ são os quantis estimados. A política padrão ainda escolhe pela média dos quantis; a técnica não otimiza automaticamente a cauda ou o SLA.
+
+O PPO otimiza uma política estocástica com uma função objetivo recortada \cite{schulman2017}:
+\begin{equation}
+  L^{\mathrm{CLIP}}(\theta) = \mathbb{E}\left[\min\left(\rho_t(\theta)\hat{A}_t,\;
+  \mathrm{clip}\bigl(\rho_t(\theta),1-\epsilon,1+\epsilon\bigr)\hat{A}_t\right)\right],
+  \label{eq:ppo}
+\end{equation}
+em que $\rho_t(\theta)$ é a razão entre a política nova e a antiga e $\hat{A}_t$ é a vantagem estimada.
+
+O MARL cooperativo usa dois agentes com redes e \emph{replay buffers} separados: um decide o delta de frota e o outro a reserva de drones alugados ociosos. Os agentes observam o estado global e compartilham a recompensa, caracterizando aprendizado multiagente cooperativo com recompensa comum \cite{tan1993}.
+
+O Decision Transformer trata a decisão como modelagem de sequência condicionada ao retorno desejado \cite{chen2021}. Em vez de estimar valor, o modelo prevê a próxima ação a partir do histórico de estados, ações e retorno-ainda-a-obter. No projeto, ele é treinado offline sobre trajetórias do controlador de busca binária com 15\% de exploração aleatória, e seleciona o checkpoint pela perda de previsão de ação em validação.
+
+\subsection{Recompensa multiobjetivo e perfis}
+
+A recompensa agrega qualidade de serviço, custo e estabilidade. Para cada passo de decisão, com janela de entregas do intervalo, define-se:
+\begin{align}
+  R_t ={}& w_{\mathrm{sla}}\bigl(2 f_{\mathrm{sla}}-1\bigr)
+        + w_{\mathrm{mmt}}\left(1-\min\frac{\overline{\mathrm{MMT}}}{\mathrm{MMT}_{\lim}},2\right)
+        + w_{p95}\left(1-\min\frac{\mathrm{P95}}{\mathrm{P95}_{\lim}},2\right) \nonumber\\
+       &+ w_{\mathrm{fila}}\frac{Q_t}{Q_{\max}}
+        + w_{\mathrm{over80}}\,\overline{\max(\mathrm{MMT}-80\,\mathrm{min},0)}
+        + w_{\mathrm{frota}}\,n_{\mathrm{op}}
+        + w_{\mathrm{aluguel}}\,\text{drone-h}_t \nonumber\\
+       &+ w_{\Delta}\frac{|\Delta n_t|}{n_{\max}}
+        + \mathbf{1}[f_{\mathrm{sla}}<f^\star]\,w_{\mathrm{curto}}\,(f^\star-f_{\mathrm{sla}}),
+  \label{eq:reward}
+\end{align}
+em que $f_{\mathrm{sla}}$ é a fração de entregas dentro de 80 min na janela, $Q_t$ a fila, $n_{\mathrm{op}}$ a frota operacional, $\text{drone-h}_t$ o aluguel no passo e $f^\star$ a meta de SLA do perfil. Foram usados quatro perfis: \emph{legacy} (recompensa original), \emph{serviço} (meta 95\%, peso alto em SLA e cauda), \emph{equilibrado} (meta 92\%) e \emph{custo} (meta 90\%, peso alto em frota e aluguel). Os pesos são explícitos e registrados em cada experimento.
+
+\subsection{Previsão de picos por EWMA e tendência}
+
+O preditor de picos é um baseline estatístico, sem aprendizado profundo. A série de $AD$ é reamostrada em intervalos de 5 min pela mediana e suavizada por média móvel exponencial (EWMA) \cite{hyndman2021}:
+\begin{equation}
+  S_t = \alpha\,AD_t + (1-\alpha)S_{t-1}, \qquad \alpha=0{,}25.
+  \label{eq:ewma}
+\end{equation}
+A tendência recente é a inclinação de uma regressão linear sobre os últimos quatro pontos suavizados. A previsão causal de um passo é
+\begin{equation}
+  \widehat{AD}_{t+1} = S_t + \beta\,b_t,
+  \label{eq:pred}
+\end{equation}
+em que $b_t$ é a inclinação estimada com informação até $t$. Define-se pico quando $\widehat{AD}_{t+1}$ fica abaixo do percentil 20 do $AD$ histórico, isto é, no quintil de maior demanda. O limiar deste lote foi $19\,525$ ms.
+
+% ==================================================================
+\section{Arquitetura e implementação}
+% ==================================================================
+
+A Figura~\ref{fig:arquitetura} resume o fluxo. O simulador Java é a referência de domínio. Seus registros (\code{ad\_mmt\_log.csv} e \code{system\_state\_log.csv}) são usados para calibrar e validar o ambiente Python; o simulador Java não é alterado nem executado pelo treinamento.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node distance=7mm and 12mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\small,
+              minimum height=11mm, text width=3.25cm, fill=gray!6},
+  arrow/.style={-Latex, thick}
+]
+  \node[box] (sim) {Simulador Java\\eventos discretos};
+  \node[box, right=of sim] (logs) {Registros\\\code{ad\_mmt}, \code{system\_state}};
+  \node[box, below=of logs] (env) {Ambiente Gymnasium\\réplica validada};
+  \node[box, left=of env] (agent) {Agente RL\\DQN, PPO, QR-DQN,\\MARL, Decision Transformer};
+  \node[box, below=of env] (dt) {Gêmeo digital\\SPN + busca binária};
+  \node[box, left=of dt] (dec) {Decisão de frota\\aluguel / devolução};
+  \draw[arrow] (sim) -- (logs);
+  \draw[arrow] (logs) -- node[right,font=\scriptsize]{calibração} (env);
+  \draw[arrow] (env) -- node[above,font=\scriptsize]{estado} (agent);
+  \draw[arrow] (agent) -- node[left,font=\scriptsize]{ação} (dec);
+  \draw[arrow] (dt) -- (dec);
+  \draw[arrow] (dec) |- (env);
+\end{tikzpicture}
+\caption{Arquitetura do estudo. O simulador Java define o domínio; o ambiente Python replica sua mecânica e é validado pelos registros; o gêmeo digital fornece a recomendação de frota; os agentes aprendem uma política de ajuste.}
+\label{fig:arquitetura}
+\end{figure}
+
+\subsection{Simulador Java}
+
+O simulador usa uma fila concorrente de pedidos, um escalonador de eventos com fila de prioridade e drones com estados explícitos: \code{AVAILABLE}, \code{ACTIVE}, \code{RECHARGING}, \code{RENTING\_TRANSIT}, \code{RETURNING\_TRANSIT} e \code{RETURNED}. A cada 5 min o controlador registra o estado do sistema e executa o gêmeo digital. A Tabela~\ref{tab:parametros} reúne os parâmetros principais.
+
+\begin{table}[H]
+\centering
+\caption{Parâmetros do simulador e do ambiente.}
+\label{tab:parametros}
+\small
+\begin{tabular}{lll}
+\toprule
+Parâmetro & Valor & Observação \\
+\midrule
+Duração da simulação & 72\,000\,000 ms & 20 h \\
+Intervalo de decisão & 300\,000 ms & 5 min \\
+Chegadas & exponencial, $AD(t)$ & $AD_{\min}=30$ s, $AD_{\max}=120$ s \\
+Ciclo de demanda & 27\,000\,000 ms & 2,5 h subida + 2,5 h descida + 2,5 h vale \\
+Estágios de missão & 30 s, 20 min, 30 s, 30 s, 20 min, 30 s & média de 41,5 min \\
+Recarga & 15\,000 ms & 15 s \\
+Deslocamento de aluguel/devolução & 15\,000 ms & 15 s \\
+Fila máxima & 1\,000 pedidos & descarte acima disso \\
+SLA & 4\,800\,000 ms & 80 min por entrega \\
+Meta do gêmeo digital & 2\,400\,000 ms & 40 min de MMT \\
+Frota estática & 60 drones & baseline \\
+Faixa de frota da IA & 30--100 drones & margem de decisão \\
+Reserva ociosa do gêmeo digital & 2 drones & devolução de ociosos \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+No simulador Java original, a frota é fixa em 60 drones e a busca binária opera em $[60,60]$, sem margem de decisão. Para que o gêmeo digital e os agentes tenham espaço real de ajuste, o ambiente de comparação expande a faixa para $[30,100]$; essa é uma escolha metodológica explícita e vale para todos os controladores avaliados.
+
+\subsection{Ambiente Gymnasium}
+
+O ambiente \code{drone\_fleet\_env.py} implementa um núcleo de eventos discretos que reproduz a mecânica do Java: os mesmos seis estágios exponenciais, a mesma regra de fila, a recarga e o trânsito de 15 s, a mesma regra de aluguel/devolução e a mesma função de demanda dinâmica. Dois fluxos de números aleatórios independentes são usados: um para chegadas e outro para operações (missões, recargas e trânsitos). Isso garante que, na mesma seed, diferentes políticas enfrentem a mesma sequência de demanda, permitindo comparação pareada.
+
+O estado foi versionado em duas representações:
+
+\begin{itemize}
+  \item \textbf{v2 (11 dimensões):} fila normalizada, intensidade de demanda, frota operacional, ociosos, em recarga, em trânsito, EWMA do MMT, seno e cosseno da fase do ciclo, MMT recente e fração recente de violações do SLA.
+  \item \textbf{v3 (30 dimensões):} acrescenta alugados ociosos, devoluções pendentes, frota comprometida, alugados operacionais, demanda EWMA, tendência, histórico de quatro decisões, previsões de demanda em 5/10/20 min, idade média e máxima da fila, P95 e contagem de violações recentes, recomendação corrente do gêmeo digital e diferença entre frota atual e recomendação.
+\end{itemize}
+
+As previsões de demanda em v3 usam apenas a hipótese de que o ciclo de demanda do \code{config.properties} é conhecido; não há informação futura estocástica. Essa escolha é documentada como premissa operacional, não como oráculo.
+
+As ações também têm dois modos. No modo \emph{legacy}, o agente escolhe um delta absoluto de frota em $\{-5,-3,-1,0,+1,+3,+5\}$. No modo \emph{residual}, o agente escolhe uma correção em $\{-4,-2,0,+2,+4\}$ aplicada à recomendação do gêmeo digital, e o alvo final é limitado a $[30,100]$.
+
+\subsection{Algoritmos e hiperparâmetros}
+
+A Tabela~\ref{tab:hiper} resume a configuração. DQN, QR-DQN e MARL usam MLP com duas camadas de 128 unidades. O Decision Transformer usa contexto de 20 passos e é treinado offline. Os modelos foram treinados com Stable Baselines3 2.9.0, Gymnasium 1.3.0, PyTorch 2.11.0 e NumPy 2.4.4.
+
+\begin{table}[H]
+\centering
+\caption{Hiperparâmetros principais dos algoritmos.}
+\label{tab:hiper}
+\small
+\begin{tabular}{ll}
+\toprule
+Componente & Configuração \\
+\midrule
+Rede & MLP [128, 128], ativação ReLU \\
+Learning rate & $3\times10^{-4}$ \\
+Replay buffer & 100\,000 transições \\
+Batch & 128 \\
+Warm-up & 10\,000 passos \\
+Fator de desconto $\gamma$ & 0,995 \\
+Exploração $\varepsilon$ & 1,0 $\to$ 0,05 em 35\% do treino \\
+Atualização da rede-alvo & a cada 2\,000 passos \\
+Passos de treino (comparação principal) & 500\,000 por modelo \\
+Passos de treino (residual) & 300\,000 por modelo \\
+Quantis do QR-DQN & 50 \\
+Seeds de treino & 42, 43, 44, 45, 46 \\
+Seeds de validação & 100042--100046 (e 100042--100043 no residual) \\
+Seeds de teste & 1--30 (comuns a todas as políticas) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Protocolo experimental}
+
+O protocolo busca separar treino, validação e teste:
+\begin{enumerate}
+  \item cada algoritmo é treinado em 5 seeds independentes (42--46), com 500 mil passos;
+  \item o checkpoint é escolhido pela recompensa média de validação em ambiente separado, não pelo último passo;
+  \item cada checkpoint é avaliado nas mesmas 30 seeds de demanda (1--30), totalizando 150 episódios por política;
+  \item os baselines (busca binária do gêmeo digital e frota estática de 60) são reexecutados nos mesmos 30 cenários;
+  \item as comparações usam diferenças pareadas por seed e intervalos de confiança de 95\% por bootstrap com 10\,000 reamostragens \cite{efron1993}.
+\end{enumerate}
+
+Para a rodada residual, o orçamento foi menor: 2 seeds de treino (42 e 43), 2 seeds de validação (100042 e 100043), 300 mil passos e 30 seeds de teste. Os resultados dessa rodada são, portanto, exploratórios.
+
+\subsection{Métricas}
+
+As métricas de avaliação são:
+\begin{itemize}
+  \item \textbf{MMT médio, mediano e P95} por entrega, em minutos;
+  \item \textbf{SLA (\%)}: fração de entregas com MMT $\le 80$ min;
+  \item \textbf{fila média e máxima} de pedidos;
+  \item \textbf{frota média} de drones e \textbf{frota máxima};
+  \item \textbf{aluguel acumulado} em drone-horas;
+  \item \textbf{energia} em Wh, como proxy (2 Wh/min de voo e 1 Wh/min de pouso), e \textbf{entregas/Wh};
+  \item \textbf{tempo de CPU por decisão} em ms, medido no ambiente Python;
+  \item \textbf{entregas} realizadas e pedidos descartados.
+\end{itemize}
+
+A energia é um proxy do ambiente, não uma medição física completa; diferenças pequenas de entregas/Wh não sustentam conclusões fortes de eficiência energética.
+
+% ==================================================================
+\section{Resultados}
+% ==================================================================
+
+\subsection{Validação do ambiente contra o simulador Java}
+
+A Tabela~\ref{tab:validacao} compara o simulador Java com quatro execuções do ambiente Python com frota fixa de 60 drones. O ambiente reproduz a faixa de MMT, P95, SLA e fila máxima do Java. As diferenças são compatíveis com a variabilidade estocástica e com pequenas diferenças de implementação.
+
+\begin{table}[H]
+\centering
+\caption{Validação do ambiente Python contra o simulador Java (frota fixa de 60).}
+\label{tab:validacao}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Execução & Entregas & MMT médio (min) & MMT P95 (min) & SLA (\%) & Fila máxima \\
+\midrule
+Java (estático) & 1\,357 & 64,1 & 130,7 & 69,1 & 108 \\
+Java (adaptativo) & 1\,354 & 61,7 & 125,9 & 73,7 & 105 \\
+Ambiente (frota 60), seed A & 1\,342 & 64,9 & 132,1 & 67,9 & 124 \\
+Ambiente (frota 60), seed B & 1\,333 & 63,6 & 126,8 & 69,8 & 95 \\
+Ambiente (frota 60), seed C & 1\,371 & 66,2 & 140,2 & 66,1 & 141 \\
+Ambiente (frota 60), seed D & 1\,399 & 72,9 & 153,4 & 61,7 & 139 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Comparação principal entre políticas}
+
+A Tabela~\ref{tab:principal} apresenta o resultado consolidado (média dos 5 checkpoints, 30 cenários cada). A Figura~\ref{fig:comparacao} mostra os mesmos dados em painéis.
+
+\begin{table}[H]
+\centering
+\caption{Comparação das políticas em 30 cenários comuns (média dos 5 checkpoints; $\pm$ é o desvio entre seeds de treino).}
+\label{tab:principal}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrrr}
+\toprule
+Política & MMT médio (min) & MMT P95 (min) & SLA (\%) & Frota média & Fila média & Aluguel (drone-h) & CPU/decisão (ms) \\
+\midrule
+DQN & 42,775 $\pm$ 0,816 & 97,019 $\pm$ 1,138 & 89,882 $\pm$ 0,448 & 66,734 $\pm$ 0,626 & 1,785 $\pm$ 0,915 & 134,682 $\pm$ 12,522 & 0,167 \\
+PPO & 42,660 $\pm$ 0,343 & 96,460 $\pm$ 0,700 & 89,921 $\pm$ 0,216 & 67,185 $\pm$ 0,780 & 1,577 $\pm$ 0,368 & 143,699 $\pm$ 15,613 & 0,300 \\
+QR-DQN & 42,915 $\pm$ 0,510 & 97,556 $\pm$ 1,035 & 89,833 $\pm$ 0,305 & \textbf{66,440} $\pm$ 0,486 & 1,895 $\pm$ 0,428 & \textbf{128,791} $\pm$ 9,733 & 0,290 \\
+MARL & 42,140 $\pm$ 0,315 & 96,294 $\pm$ 0,517 & \textbf{90,203} $\pm$ 0,178 & 67,115 $\pm$ 0,281 & 1,061 $\pm$ 0,383 & 142,289 $\pm$ 5,629 & 0,188 \\
+Decision Transformer & \textbf{41,774} $\pm$ 0,146 & 96,496 $\pm$ 0,528 & 90,180 $\pm$ 0,122 & 68,011 $\pm$ 0,140 & \textbf{0,330} $\pm$ 0,012 & 160,214 $\pm$ 2,788 & 2,065 \\
+Busca binária DT & 41,840 & 96,626 & 90,127 & 68,073 & 0,320 & 161,453 & 0,044 \\
+Estático 60 & 65,146 & 132,468 & 67,930 & 60,000 & 27,476 & 0,000 & 0,001 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figuras/comparacao_politicas.png}
+\caption{Comparação de MMT médio, P95, SLA, frota, aluguel e fila entre as políticas aprendidas e os baselines. As barras de erro representam o desvio entre seeds de treino.}
+\label{fig:comparacao}
+\end{figure}
+
+Os resultados mostram três fatos principais:
+
+\begin{enumerate}
+  \item \textbf{O dimensionamento adaptativo é o ganho dominante.} A frota estática de 60 drones entrega 67,93\% dentro do SLA e MMT médio de 65,15 min. Todas as políticas adaptativas elevam o SLA para cerca de 89,8--90,2\% e reduzem o MMT para 41,8--42,9 min, usando em média 66,4--68,1 drones. O ganho vem de ajustar a capacidade à demanda, não de um algoritmo específico.
+  \item \textbf{Nenhuma política aprendida vence o gêmeo digital de forma robusta.} O Decision Transformer reproduz o baseline de busca binária que gerou suas demonstrações: MMT 0,066 min menor e SLA 0,053 ponto percentual maior, mas os intervalos pareados incluem zero. O MARL tem o melhor SLA pontual (90,203\%) e a menor fila entre as políticas treinadas online (1,061), enquanto o QR-DQN usa menos frota (66,440) e menos aluguel (128,791 drone-h). São trocas, não dominância.
+  \item \textbf{A meta de 95\% de SLA não é atingida.} Nenhuma política chega perto de 95\%; o P95 fica acima de 96 min e cerca de 10\% das entregas excedem 80 min. O objetivo precisa explicitar se esse nível é aceitável ou se a cauda deve ser tratada como restrição.
+\end{enumerate}
+
+\subsection{Análise estatística: DQN contra o gêmeo digital}
+
+A Tabela~\ref{tab:dqn_dt} apresenta as diferenças pareadas DQN $-$ DT, com bootstrap cruzado (10\,000 réplicas, reamostrando seeds de treino e teste). O DQN economiza frota e aluguel, mas tem MMT médio maior e fila maior; SLA e P95 não se separam de forma clara.
+
+\begin{table}[H]
+\centering
+\caption{Diferenças pareadas DQN $-$ busca binária DT (bootstrap cruzado, IC 95\%).}
+\label{tab:dqn_dt}
+\small
+\begin{tabular}{lrr}
+\toprule
+Métrica & Diferença & IC bootstrap 95\% \\
+\midrule
+MMT médio & $+0,94$ min & $[+0,31;\;+1,69]$ \\
+MMT P95 & $+0,39$ min & $[-0,92;\;+1,85]$ \\
+SLA & $-0,25$ p.p. & $[-0,71;\;+0,19]$ \\
+Frota média & $-1,34$ drone & $[-1,92;\;-0,83]$ \\
+Fila média & $+1,46$ pedido & $[+0,83;\;+2,26]$ \\
+Aluguel & $-26,77$ drone-h & $[-38,29;\;-16,29]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A leitura correta é de \emph{troca custo--serviço}: o DQN usa menos frota e menos aluguel, mas paga com MMT e fila ligeiramente maiores. Não há evidência de superioridade geral.
+
+O Decision Transformer, comparado ao baseline que o demonstrou, apresenta MMT $-0,066$ min com IC $[-0,222;0,087]$ e SLA $+0,053$ p.p. com IC $[-0,087;0,183]$. Os seis intervalos pareados incluem zero. O resultado é coerente com imitação bem-sucedida, não com descoberta de política superior. A latência do DT (2,065 ms) é a maior entre os métodos, ainda pequena na escala da simulação, mas relevante se o limite operacional for apertado. A Figura~\ref{fig:dt} detalha o desempenho do DT contra os dois baselines.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figuras/comparacao_dt.png}
+\caption{Decision Transformer contra a busca binária DT e a frota estática de 60: MMT, P95, SLA, frota, fila, aluguel e tempo de decisão. O DT acompanha o demonstrador em serviço, mas tem latência maior.}
+\label{fig:dt}
+\end{figure}
+
+\subsection{Política residual sobre o gêmeo digital}
+
+A rodada residual testa uma hipótese diferente: em vez de escolher a frota do zero, o agente aplica uma correção discreta à recomendação do gêmeo digital. A Tabela~\ref{tab:residual} consolida as médias de 2 checkpoints $\times$ 30 cenários para cada perfil. A Tabela~\ref{tab:residual_ic} mostra as diferenças pareadas agregadas (n = 60) contra o DT.
+
+\begin{table}[H]
+\centering
+\caption{Política residual: médias de 2 checkpoints $\times$ 30 cenários. O baseline DT usa alvo exato, sem arredondamento discreto, o que explica pequenas diferenças em relação à Tabela~\ref{tab:principal}.}
+\label{tab:residual}
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+Política / perfil & MMT médio (min) & MMT P95 (min) & SLA (\%) & Fila média & Frota média & Aluguel (drone-h) \\
+\midrule
+Busca binária DT & 41,488 & 96,047 & 90,554 & 0,148 & 70,200 & 204,007 \\
+Residual legacy & 41,415 & 95,603 & 90,495 & 0,142 & 69,928 & 198,565 \\
+Residual serviço & \textbf{41,373} & \textbf{95,298} & \textbf{90,638} & 0,204 & 69,779 & 195,592 \\
+Residual equilibrado & 41,513 & 95,583 & 90,449 & 0,245 & \textbf{69,509} & \textbf{190,197} \\
+Residual custo & 41,429 & 95,529 & 90,557 & 0,184 & 69,611 & 192,220 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Diferenças pareadas (residual $-$ DT), agregadas em 2 checkpoints $\times$ 30 cenários (n = 60), com IC 95\% t de Student.}
+\label{tab:residual_ic}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+Perfil & MMT médio (min) & P95 (min) & Fila média & Frota média \\
+\midrule
+legacy & $-0,074\;[-0,315;0,168]$ & $-0,444\;[-1,334;0,445]$ & $-0,006\;[-0,044;0,032]$ & $-0,273\;[-0,465;-0,081]$ \\
+serviço & $-0,115\;[-0,313;0,082]$ & $-0,749\;[-1,630;0,132]$ & $+0,056\;[0,028;0,084]$ & $-0,421\;[-0,573;-0,269]$ \\
+equilibrado & $+0,025\;[-0,178;0,228]$ & $-0,465\;[-1,309;0,380]$ & $+0,098\;[0,065;0,130]$ & $-0,691\;[-0,852;-0,531]$ \\
+custo & $-0,059\;[-0,261;0,143]$ & $-0,518\;[-1,312;0,275]$ & $+0,036\;[-0,002;0,074]$ & $-0,589\;[-0,762;-0,416]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Os quatro perfis reduzem frota e aluguel de forma estatisticamente clara. O perfil \emph{equilibrado} economiza 0,691 drone e 13,81 drone-h por cenário; o \emph{serviço} economiza 0,421 drone e 8,42 drone-h. Em contrapartida, a fila média aumenta de forma pequena, porém detectável, nos perfis serviço, equilibrado e custo. MMT, SLA, P95 e energia não se separam do DT de forma robusta: os intervalos incluem zero. Portanto, a IA \textbf{não} supera o gêmeo digital segundo o critério completo (SLA $\ge$ DT, MMT $\le$ DT, P95 $\le$ DT, fila não pior e menor frota/aluguel/energia). O perfil \emph{serviço} é o mais próximo: reduz P95 e recursos, mas piora levemente a fila.
+
+Para o perfil serviço no checkpoint 42, a diferença de P95 foi $-1,619$ min com IC $[-3,029;-0,208]$, frota $-0,733$ drone com IC $[-0,956;-0,510]$ e aluguel $-14,66$ drone-h com IC $[-19,13;-10,19]$. A agregação dos dois checkpoints dilui o efeito de P95, que deixa de ser significativo; isso ilustra a sensibilidade a poucas seeds de treino.
+
+\subsection{Preditor de picos e resposta operacional}
+
+A Figura~\ref{fig:preditor} mostra a série de $AD$, o limiar e os picos previstos. O preditor observou 18 episódios de pico (46 intervalos de 5 min) e previu 11 episódios (24 intervalos). Houve 15 acertos (TP), 9 falsos alarmes (FP) e 31 picos perdidos (FN), resultando em precisão de 62,5\%, recall de 32,6\% e F1 de 0,429.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figuras/preditor_picos.png}
+\caption{Preditor estatístico de picos: $AD$ observado, suavizado e previsto, limiar P20, picos previstos e observados, além de fila e MMT.}
+\label{fig:preditor}
+\end{figure}
+
+O sinal é de curto prazo: um passo à frente (5 min), no mesmo ritmo das decisões. Não promete antecipar picos com horas de folga. A Figura~\ref{fig:qrdqn_preditor} mostra o QR-DQN já treinado convivendo com esse sinal. Nas 5 seeds avaliadas, o QR-DQN apresentou MMT médio de 43,42 min, P95 de 97,59 min, SLA de 89,67\%, fila média de 2,05 e frota média de 66,0. Em decisões marcadas como pico previsto, a frota média foi 74,03 (contra 64,98 fora do pico) e a fila média 5,66 (contra 1,64). A variação média de frota no passo seguinte ao pico foi $-0,91$ drone, e o tempo médio até um aumento de frota foi 10,42 min; apenas 3 de 11 episódios tiveram aumento em até 60 min.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figuras/qrdqn_preditor.png}
+\caption{QR-DQN e preditor de picos: $AD$ observado/previsto, frota e fila, MMT e SLA. O painel evidencia coincidência temporal, não uso consciente do sinal pelo agente.}
+\label{fig:qrdqn_preditor}
+\end{figure}
+
+É importante não superinterpretar: o agente nunca viu o sinal de pico no treino e a observação continua com 11 dimensões. O que se mede é \emph{coincidência temporal} entre as decisões do QR-DQN e os períodos marcados pelo preditor. Correlação não é aprendizado. O sinal pode, no futuro, ser usado como camada operacional acima do agente, por exemplo para antecipar aluguel ou aumentar a reserva ociosa enquanto o pico é previsto.
+
+% ==================================================================
+\section{Discussão}
+% ==================================================================
+
+\subsection{O que os resultados mostram}
+
+O resultado mais consistente é o valor do dimensionamento adaptativo. A frota fixa de 60 drones é adequada apenas nos vales de demanda; nos picos, a fila cresce e o SLA cai. A busca binária do gêmeo digital e as políticas aprendidas elevam o SLA para cerca de 90\% ao custo de 6,4--8,1 drones adicionais em média. Esse é o efeito de maior magnitude e o que deve orientar a decisão prática.
+
+Entre as políticas aprendidas, as diferenças são pequenas. O MARL tem o melhor SLA pontual; o QR-DQN usa menos frota e aluguel; o DQN é o mais rápido entre os aprendidos; o Decision Transformer imita bem o demonstrador, mas tem maior latência. Nenhum domina todos os objetivos. A escolha depende de uma função de custo explícita.
+
+A política residual confirma a mesma lógica: é possível reduzir frota e aluguel corrigindo a recomendação do DT, mas o ganho vem com fila ligeiramente maior e sem melhora de SLA/MMT/P95. Isso é coerente com o fato de o DT já ser um controlador forte e com a recompensa multiobjetivo não impor uma restrição rígida de fila.
+
+\subsection{Limitações e ameaças à validade}
+
+\begin{itemize}
+  \item \textbf{Validação no ambiente emulado.} As conclusões valem primeiro para o ambiente Python; não houve validação online no simulador Java nesta rodada. A validação estática mostra faixas compatíveis, mas diferenças existem.
+  \item \textbf{Poucas seeds de treino.} A comparação principal usa 5 seeds e a residual apenas 2. Cinco seeds ainda são uma amostra pequena para estimar a distribuição entre treinos; dois checkpoints não permitem generalizar o efeito residual.
+  \item \textbf{Recompensa manual.} Os pesos foram escolhidos manualmente. O resultado depende desses pesos; uma curva de compromisso SLA $\times$ frota seria mais informativa do que uma única recompensa.
+  \item \textbf{Múltiplos objetivos.} Não há vencedor global sem priorização explícita. Nenhuma política atinge SLA de 95\%.
+  \item \textbf{Cauda não otimizada diretamente.} O QR-DQN estima a distribuição, mas a política padrão escolhe pela média; ele não otimiza CVaR nem SLA automaticamente.
+  \item \textbf{Energia como proxy.} O consumo é calculado por tempos de voo e pouso, não por um modelo físico completo. As diferenças de entregas/Wh são pequenas e não sustentam conclusão forte.
+  \item \textbf{Preditor de picos.} O limiar é global do lote; em uso online deve ser recalculado em janela móvel. A previsão é EWMA com tendência e não modela sazonalidade explícita nem mudanças abruptas de regime. As métricas contam intervalos de 5 min, não eventos independentes.
+  \item \textbf{Decision Transformer.} O dataset vem do próprio baseline DT com 15\% de exploração; o resultado testa imitação, não descoberta de política superior.
+  \item \textbf{Tempo de CPU.} As medições de latência são de execução e sofrem ruído de máquina; devem ser tratadas como ordens de grandeza.
+\end{itemize}
+
+\subsection{Recomendações para a próxima rodada}
+
+Para aumentar a força da evidência, recomenda-se: (i) executar pelo menos 5 seeds de treino também na política residual; (ii) avaliar o melhor candidato no simulador Java real, com o mesmo protocolo de seeds; (iii) reportar a curva de compromisso SLA $\times$ frota $\times$ aluguel; (iv) testar uma recompensa com restrição explícita de fila ou de P95; (v) comparar o preditor de picos como camada operacional, mantendo o agente congelado; e (vi) medir latência com protocolo de benchmark controlado.
+
+% ==================================================================
+\section{Conclusão}
+% ==================================================================
+
+O projeto implementa e compara, de forma reprodutível, um controlador de frota de drones baseado em gêmeo digital estocástico e cinco famílias de aprendizado por reforço. O ambiente Python replica a mecânica do simulador Java e é validado contra seus registros. Em 30 cenários comuns, o dimensionamento adaptativo eleva o SLA de 80 min de 67,93\% para cerca de 90,1--90,2\% e reduz o MMT médio de 65,15 min para 41,8--42,9 min, com 6,4--8,1 drones adicionais em média.
+
+A comparação controlada não sustenta a superioridade geral de nenhum algoritmo aprendido sobre a busca binária do gêmeo digital. O DQN reduz frota e aluguel, mas paga com MMT e fila maiores. O MARL tem o melhor SLA pontual; o QR-DQN usa menos recursos; o Decision Transformer imita o demonstrador com alta fidelidade. A política residual reduz frota e aluguel de forma significativa, mas piora levemente a fila e não melhora SLA, MMT ou P95. O preditor de picos é um sinal barato e explicável, com precisão de 62,5\% e recall de 32,6\% para um passo à frente.
+
+A conclusão metodológica é que o valor científico está menos em declarar um ``vencedor'' e mais em isolar o efeito do dimensionamento adaptativo, explicitar as trocas entre serviço e custo e delimitar as condições em que cada política é vantajosa. Os artefatos, comandos e limitações estão documentados a seguir para permitir replicação e crítica.
+
+% ==================================================================
+\section*{Disponibilidade e reprodutibilidade}
+% ==================================================================
+
+Os principais artefatos são:
+\begin{itemize}
+  \item simulador Java: \code{src/} e \code{config.properties};
+  \item ambiente e algoritmos: \code{rl/drone\_fleet\_env.py}, \code{rl/train\_rl.py}, \code{rl/evaluate\_rl.py}, \code{rl/experiment\_rl.py};
+  \item gêmeo digital e baseline: \code{rl/dt\_baseline.py};
+  \item política residual: \code{rl/train\_residual.py}, \code{rl/evaluate\_residual.py};
+  \item preditor de picos: \code{rl/preditor\_picos.py};
+  \item resultados: \code{rl/rl\_resultados/}.
+\end{itemize}
+
+Comandos centrais (executados a partir de \code{rl/}):
+\begin{verbatim}
+python3 validate_env.py
+python3 experiment_rl.py --algo all --timesteps 500000 \
+  --train-seeds 42 43 44 45 46 \
+  --eval-seeds 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 \
+  16 17 18 19 20 21 22 23 24 25 26 27 28 29 30
+python3 preditor_picos.py
+python3 evaluate_qrdqn_com_preditor.py --algo qrdqn \
+  --model rl_resultados/experimentos/qrdqn/20261023_122550_qrdqn/modelos/qrdqn_seed42.zip \
+  --seeds 1 2 3 4 5 \
+  --out-dir rl_resultados/qrdqn_com_preditor
+\end{verbatim}
+
+A rodada residual é reproduzida por \code{bash rl\_resultados/experimentos/residual\_dt\_20261030/rodar\_rodada.sh}. O histórico completo, incluindo correções e resultados anteriores, está em \code{rl/HISTORICO\_DESENVOLVIMENTO\_RL.md}.
+
+% ==================================================================
+\begin{thebibliography}{99}
+
+\bibitem{law2000}
+A. M. Law and W. D. Kelton.
+\textit{Simulation Modeling and Analysis}.
+McGraw-Hill, 3rd edition, 2000.
+
+\bibitem{gross1998}
+D. Gross and C. M. Harris.
+\textit{Fundamentals of Queueing Theory}.
+Wiley, 3rd edition, 1998.
+
+\bibitem{marsan1995}
+M. Ajmone Marsan, G. Balbo, G. Conte, S. Donatelli, and G. Franceschinis.
+\textit{Modelling with Generalized Stochastic Petri Nets}.
+Wiley, 1995.
+
+\bibitem{puterman1994}
+M. L. Puterman.
+\textit{Markov Decision Processes: Discrete Stochastic Dynamic Programming}.
+Wiley, 1994.
+
+\bibitem{sutton2018}
+R. S. Sutton and A. G. Barto.
+\textit{Reinforcement Learning: An Introduction}.
+MIT Press, 2nd edition, 2018.
+
+\bibitem{mnih2015}
+V. Mnih, K. Kavukcuoglu, D. Silver, et al.
+Human-level control through deep reinforcement learning.
+\textit{Nature}, 518:529--533, 2015.
+
+\bibitem{dabney2018}
+W. Dabney, M. Rowland, M. G. Bellemare, and R. Munos.
+Distributional reinforcement learning with quantile regression.
+In \textit{Proceedings of AAAI}, 2018.
+
+\bibitem{schulman2017}
+J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov.
+Proximal policy optimization algorithms.
+\textit{arXiv:1707.06347}, 2017.
+
+\bibitem{chen2021}
+L. Chen, K. Lu, A. Rajeswaran, et al.
+Decision transformer: Reinforcement learning via sequence modeling.
+In \textit{Advances in Neural Information Processing Systems}, 2021.
+
+\bibitem{tan1993}
+M. Tan.
+Multi-agent reinforcement learning: Independent vs. cooperative agents.
+In \textit{Proceedings of the Tenth International Conference on Machine Learning}, 1993.
+
+\bibitem{hyndman2021}
+R. J. Hyndman and G. Athanasopoulos.
+\textit{Forecasting: Principles and Practice}.
+OTexts, 3rd edition, 2021.
+
+\bibitem{efron1993}
+B. Efron and R. J. Tibshirani.
+\textit{An Introduction to the Bootstrap}.
+Chapman \& Hall, 1993.
+
+\end{thebibliography}
+
+\end{document}

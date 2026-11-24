@@ -1,0 +1,12 @@
+Politica;SLA[choque];dSLA[choque];dMMT[choque];SLA[estacionario];dSLA[estacionario];dMMT[estacionario];SLA[markov];dSLA[markov];dMMT[markov];SLA[patamares];dSLA[patamares];dMMT[patamares];amplitude_SLA;amplitude_MMT
+Agente(dqn_sem_dt_v4_seed42_reward-servico-902e1dd3,v4);90.633;0.64;-0.4;89.992;0.0;0.0;90.257;0.27;-0.28;90.304;0.31;-0.36;0.64;0.4
+Agente(dqn_sem_dt_v4_seed43_reward-servico-902e1dd3,v4);90.665;0.85;-0.6;89.814;0.0;0.0;90.482;0.67;-0.59;90.878;1.06;-1.12;1.06;1.12
+Agente(dqn_sem_dt_v4_seed44_reward-servico-902e1dd3,v4);90.334;0.12;-0.18;90.21;0.0;0.0;90.536;0.33;-0.08;90.083;-0.13;-0.02;0.45;0.18
+Agente(dqn_sem_dt_v4_seed45_reward-servico-902e1dd3,v4);90.643;0.23;0.1;90.415;0.0;0.0;90.677;0.26;0.21;90.722;0.31;0.02;0.31;0.21
+Agente(dqn_sem_dt_v4_seed46_reward-servico-902e1dd3,v4);90.454;0.45;0.02;90.006;0.0;0.0;90.532;0.53;0.07;90.634;0.63;0.02;0.63;0.07
+Agente(qrdqn_sem_dt_v4_seed42_reward-servico-902e1dd3,v4);90.362;-0.19;-0.09;90.547;0.0;0.0;89.937;-0.61;0.54;90.391;-0.16;-0.02;0.61;0.63
+Agente(qrdqn_sem_dt_v4_seed43_reward-servico-902e1dd3,v4);90.573;0.1;0.13;90.475;0.0;0.0;90.249;-0.23;0.08;90.412;-0.06;0.61;0.32;0.61
+Agente(qrdqn_sem_dt_v4_seed44_reward-servico-902e1dd3,v4);90.292;0.07;0.14;90.222;0.0;0.0;90.179;-0.04;0.44;89.67;-0.55;0.98;0.62;0.98
+Agente(qrdqn_sem_dt_v4_seed45_reward-servico-902e1dd3,v4);90.375;0.18;0.07;90.194;0.0;0.0;90.316;0.12;0.17;90.807;0.61;-0.17;0.61;0.34
+Agente(qrdqn_sem_dt_v4_seed46_reward-servico-902e1dd3,v4);90.431;0.12;0.09;90.309;0.0;0.0;90.389;0.08;0.21;90.424;0.12;-0.02;0.12;0.23
+DT;90.454;-0.07;0.14;90.525;0.0;0.0;90.143;-0.38;0.28;90.273;-0.25;-0.17;0.38;0.45

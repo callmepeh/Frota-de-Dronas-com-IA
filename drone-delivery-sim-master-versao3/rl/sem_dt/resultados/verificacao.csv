@@ -1,0 +1,26 @@
+Checagem;Resultado;Detalhe
+dimensão obs v2;PASS;obs_dim=11 (esperado 11)
+sem DT na obs v2;PASS;BinarySearchDT não foi instanciado no episódio
+dimensão obs v3;PASS;obs_dim=30 (esperado 30)
+DT presente na obs v3 (ablação);PASS;BinarySearchDT instanciado, como esperado
+dimensão obs v4;PASS;obs_dim=28 (esperado 28)
+sem DT na obs v4;PASS;BinarySearchDT não foi instanciado no episódio
+fidelidade ao projeto (regime estacionario);PASS;"base=1342 entregas/1407 chegadas; regime=1342/1407"
+binding do regime estacionario;PASS;core.ad_of == regime.ad_of em 25 instantes amostrados
+agenda do regime estacionario;PASS;240 segmentos, contíguo=True, cobre=True, 4 janelas críticas
+demanda realizada estacionario;PASS;gerados=1407, esperado≈1432 (erro 1.7%)
+binding do regime patamares;PASS;core.ad_of == regime.ad_of em 25 instantes amostrados
+agenda do regime patamares;PASS;11 segmentos, contíguo=True, cobre=True, 3 janelas críticas
+demanda realizada patamares;PASS;gerados=1493, esperado≈1518 (erro 1.6%)
+binding do regime markov;PASS;core.ad_of == regime.ad_of em 25 instantes amostrados
+agenda do regime markov;PASS;40 segmentos, contíguo=True, cobre=True, 1 janelas críticas
+demanda realizada markov;PASS;gerados=1848, esperado≈1862 (erro 0.7%)
+binding do regime choque;PASS;core.ad_of == regime.ad_of em 25 instantes amostrados
+agenda do regime choque;PASS;159 segmentos, contíguo=True, cobre=True, 4 janelas críticas
+demanda realizada choque;PASS;gerados=1563, esperado≈1579 (erro 1.0%)
+reprodutibilidade estacionario;PASS;mesma seed → mesma agenda
+reprodutibilidade patamares;PASS;mesma seed → mesma agenda
+reprodutibilidade markov;PASS;mesma seed → mesma agenda
+reprodutibilidade choque;PASS;mesma seed → mesma agenda
+variabilidade do markov entre seeds;PASS;seeds diferentes → agendas diferentes
+diagnóstico: etapa SPN do DT;INFO;com a meta de 40 min (menor que o tempo médio de serviço ≈42.0 min), nenhuma frota em [30,100] é viável. A busca binária devolve sempre fleet_max: o comportamento observável do DT vem da regra de devolução de ociosos, não da SPN. Use a variante dt:<meta> para reativar a etapa SPN.
